@@ -2,8 +2,8 @@ name: Generate and Upload Datasets
 
 on:
   schedule:
-    # Run every hour
-    - cron: '0 * * * *'
+    # Run at 37 minutes past every hour
+    - cron: '37 * * * *'
   push:
     branches:
       - main
