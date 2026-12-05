@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   generate-datasets:
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.DATASETS_DROPLET_ACTIVE != 'true' }}
     runs-on: ubuntu-latest
 
     steps:

@@ -5,7 +5,9 @@
 The dataset workflow runs hourly, on pushes to `main`, and manually. It uploads
 the generated site to GitHub Pages and triggers the Evidence deployment after a
 10-minute CDN wait. If the Pages deployment fails, it retries once after 10
-seconds; a second failure stops the workflow before the Evidence trigger.
+seconds; a second failure stops the workflow before the Evidence trigger. When
+the repository Actions variable `DATASETS_DROPLET_ACTIVE` is `true`, scheduled
+and push-triggered runs are skipped but manual runs remain available as a backup.
 
 ### Droplet deployment
 
@@ -87,9 +89,12 @@ and to the credentials below should be limited to trusted administrators.
    read-only test database account. Verify the generated datasets in the test
    bucket. The uploader changes bucket access settings, so do not use the
    production bucket for this test.
-4. At cutover, disable `Generate and Upload Datasets` in GitHub Actions and
-   wait for any active run to finish. This prevents its schedule, push, and
-   manual triggers from racing the Droplet. Install and start the timer:
+4. At cutover, set the repository Actions variable `DATASETS_DROPLET_ACTIVE`
+   to `true` in GitHub's **Settings → Secrets and variables → Actions →
+   Variables**. Wait for any active `Generate and Upload Datasets` run to
+   finish before starting the Droplet. Scheduled and push-triggered GitHub
+   runs will be skipped; the manual backup remains available. Install and
+   start the timer:
    ```sh
    sudo -A install -m 644 deploy/datasets/datasets.service deploy/datasets/datasets.timer /etc/systemd/system/
    sudo -A systemctl daemon-reload
@@ -109,6 +114,14 @@ and to the credentials below should be limited to trusted administrators.
 To update, pull the desired revision and repeat the Docker build; subsequent
 runs use the new image. Check logs and GitHub Actions if a run fails.
 
+**GitHub backup:** Stop the Droplet timer with
+`sudo -A systemctl stop datasets.timer` and wait for any active
+`datasets.service` and its GitHub publication to finish. Resolve any pending
+publication first. Then manually run `Generate and Upload Datasets` in GitHub
+Actions and wait for it to finish before restarting the timer with
+`sudo -A systemctl start datasets.timer`. This coordination is manual; never
+run the backup while the Droplet job or its publication is active.
+
 If publication fails or its status is unknown, `/var/lib/datasets/pending.json`
 blocks further runs to avoid publishing out of order. Inspect the listed GitHub
 run (or find the dispatch in Actions if there is no run ID). Wait until it is
@@ -119,8 +132,9 @@ object in Spaces before starting the service again. Staging objects from failed
 runs are not deleted automatically. Do not clear the pending file while a
 publication is still active.
 
-To roll back, stop the timer, wait for the service and any publication to
-finish, then re-enable `Generate and Upload Datasets` in GitHub Actions.
+To roll back fully, stop the timer, wait for the service and any publication to
+finish, then remove `DATASETS_DROPLET_ACTIVE` or set it to `false` to restore
+the GitHub workflow's scheduled and push-triggered runs.
 
 ## Running Locally:
 - Use Python 3.11
