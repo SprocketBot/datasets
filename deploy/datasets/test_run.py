@@ -1,0 +1,132 @@
+import importlib.util
+import io
+import json
+import os
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+
+spec = importlib.util.spec_from_file_location("dataset_runner", Path(__file__).with_name("run.py"))
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+class DatasetRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.secrets = root / "secrets"
+        self.secrets.mkdir()
+        (self.secrets / "github-token").write_text("token")
+        (self.secrets / "pgpass").write_text("host:5432:database:user:password")
+        self.state = root / "state"
+        self.state.mkdir()
+        self.client = Mock()
+        self.patches = [
+            patch.object(runner, "SECRETS", self.secrets),
+            patch.object(runner, "STATE", self.state),
+            patch.object(runner, "spaces", return_value=(self.client, "bucket")),
+            patch.dict(os.environ, {"DATASETS_PUBLISH": "1"}, clear=False),
+        ]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    @staticmethod
+    def generate(command, check):
+        output = Path(command[command.index("--output-dir") + 1])
+        (output / "site").mkdir()
+        (output / "site" / "index.html").write_text("site")
+
+    def test_success_waits_for_publication_and_cleans_up(self):
+        with patch.object(runner.subprocess, "run", side_effect=self.generate), \
+             patch.object(runner, "github_request", side_effect=[
+                 {"workflow_run_id": 42, "html_url": "https://example.test/run"},
+                 {"status": "in_progress"},
+                 {"status": "completed", "conclusion": "success"},
+             ]) as github, patch.object(runner.time, "sleep"):
+            runner.run()
+        self.assertEqual(github.call_count, 3)
+        self.client.upload_file.assert_called_once()
+        self.client.delete_object.assert_called_once()
+        self.assertFalse((self.state / "pending.json").exists())
+
+    def test_failed_publication_blocks_next_run(self):
+        with patch.object(runner.subprocess, "run", side_effect=self.generate), \
+             patch.object(runner, "github_request", side_effect=[
+                 {"workflow_run_id": 42, "html_url": "https://example.test/run"},
+                 {"status": "completed", "conclusion": "failure"},
+             ]):
+            with self.assertRaisesRegex(RuntimeError, "Publication failed"):
+                runner.run()
+        pending = json.loads((self.state / "pending.json").read_text())
+        self.assertEqual(pending["run_id"], 42)
+        self.client.delete_object.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "Unresolved publication"):
+            runner.run()
+
+    def test_isolated_run_does_not_dispatch(self):
+        with patch.dict(os.environ, {"DATASETS_PUBLISH": "0"}), \
+             patch.object(runner.subprocess, "run", side_effect=self.generate), \
+             patch.object(runner, "github_request") as github:
+            runner.run()
+        github.assert_not_called()
+        self.client.upload_file.assert_not_called()
+
+    def test_dispatch_error_preserves_pending_marker(self):
+        with patch.object(runner.subprocess, "run", side_effect=self.generate), \
+             patch.object(runner, "github_request", side_effect=OSError("network")):
+            with self.assertRaisesRegex(OSError, "network"):
+                runner.run()
+        pending = json.loads((self.state / "pending.json").read_text())
+        self.assertIn("key", pending)
+        self.assertNotIn("run_id", pending)
+
+    def test_generation_without_site_does_not_publish(self):
+        with patch.object(runner.subprocess, "run"), \
+             patch.object(runner, "github_request") as github:
+            with self.assertRaisesRegex(RuntimeError, "did not produce"):
+                runner.run()
+        github.assert_not_called()
+        self.client.upload_file.assert_not_called()
+
+    def test_rejects_unsafe_archive_members(self):
+        def download(bucket, key, destination):
+            with tarfile.open(destination, "w:gz") as archive:
+                member = tarfile.TarInfo("site/../../outside")
+                data = b"bad"
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+
+        self.client.download_file.side_effect = download
+        key = f"{runner.STAGING_PREFIX}/{'a' * 32}.tar.gz"
+        with self.assertRaisesRegex(ValueError, "Invalid archive member"):
+            runner.download(key, "credentials", Path(self.temp.name) / "site")
+        self.assertFalse((Path(self.temp.name) / "outside").exists())
+
+    def test_downloads_generated_site(self):
+        def download(bucket, key, destination):
+            with tarfile.open(destination, "w:gz") as archive:
+                data = b"site"
+                member = tarfile.TarInfo("site/index.html")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+
+        self.client.download_file.side_effect = download
+        key = f"{runner.STAGING_PREFIX}/{'a' * 32}.tar.gz"
+        destination = Path(self.temp.name) / "site"
+        runner.download(key, "credentials", destination)
+        self.assertEqual((destination / "index.html").read_bytes(), b"site")
+
+    def test_rejects_invalid_staging_keys(self):
+        with self.assertRaisesRegex(ValueError, "Invalid site staging key"):
+            runner.download("../other", "credentials", self.temp.name)
+        self.client.download_file.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,10 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+COPY sql2datasets/ /app/sql2datasets/
+RUN pip install --no-cache-dir /app/sql2datasets
+
+COPY queries/ /app/queries/
+COPY deploy/datasets/run.py /app/run.py
+
+CMD ["python", "-u", "/app/run.py", "run"]

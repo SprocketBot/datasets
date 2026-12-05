@@ -1,5 +1,126 @@
 # data
 
+## Dataset deployment
+
+The dataset workflow runs hourly, on pushes to `main`, and manually. It uploads
+the generated site to GitHub Pages and triggers the Evidence deployment after a
+10-minute CDN wait. If the Pages deployment fails, it retries once after 10
+seconds; a second failure stops the workflow before the Evidence trigger.
+
+### Droplet deployment
+
+The container and systemd timer below are an alternative to the existing
+`Generate and Upload Datasets` workflow. They do not activate themselves.
+The container runs the queries and uploads datasets to Spaces; it stages the
+generated site in the same bucket and dispatches `Publish datasets from Droplet`
+to deploy GitHub Pages and trigger Evidence. It waits for that workflow to
+finish before the next run. GitHub is still required for publishing.
+
+**Prerequisites:** a Linux machine with Docker and systemd, access to the
+PostgreSQL database and Spaces, and a checkout of this repository. Merge the
+new publishing workflow into `main` before testing publication. The machine
+must have enough disk and memory for the generated datasets. Access to Docker
+and to the credentials below should be limited to trusted administrators.
+
+1. Create `/etc/datasets` and `/var/lib/datasets`, owned by root and accessible
+   only to root:
+   ```sh
+   sudo -A install -d -m 700 /etc/datasets /var/lib/datasets
+   ```
+   Put these root-readable files in `/etc/datasets` (mode `600`):
+   - `pgpass`: the same PostgreSQL credentials as `PGPASS_CONTENT`.
+   - `aws-creds`: the same dotenv-formatted Spaces settings as
+     `AWS_CREDS_CONTENT`, including `DO_REGION_NAME`, `DO_ACCESS_KEY_ID`,
+     `DO_SECRET_ACCESS_KEY`, `DO_ENDPOINT_URL`, and `S3_BUCKET_NAME`.
+   - `github-token`: a fine-grained GitHub token with **Actions: read and
+     write** access to this repository. The publishing workflow uses the
+     existing `AWS_CREDS_CONTENT` and `EVIDENCE_REPO_TOKEN` GitHub secrets;
+     its Spaces settings must point to the same bucket as the container.
+   The Droplet's Spaces key needs access to upload and delete staging objects;
+   the GitHub secret's key needs access to download them.
+
+   To transfer the existing GitHub secrets once, merge the
+   `Bootstrap dataset credentials` workflow into `main`. Configure repository
+   secrets `BOOTSTRAP_SSH_HOST`, `BOOTSTRAP_SSH_USER`,
+   `BOOTSTRAP_KNOWN_HOSTS` (a host-key entry verified independently),
+   `DO_SSH_KEY`, and `DATASETS_GITHUB_TOKEN`. The SSH key must be authorized
+   for that user and usable noninteractively, and the Droplet must accept SSH
+   connections from GitHub-hosted runners on port 22. Manually run the
+   workflow on `main`; it transfers the two existing credential secrets and
+   `DATASETS_GITHUB_TOKEN` into the SSH user's `~/.datasets-bootstrap`
+   directory, without modifying `/etc/datasets`.
+
+   Log in as that user and install the staged files, after checking that you
+   intend to replace any existing files in `/etc/datasets`:
+   ```sh
+   sudo -A install -o root -g root -m 600 "$HOME/.datasets-bootstrap/pgpass" /etc/datasets/pgpass
+   sudo -A install -o root -g root -m 600 "$HOME/.datasets-bootstrap/aws-creds" /etc/datasets/aws-creds
+   sudo -A install -o root -g root -m 600 "$HOME/.datasets-bootstrap/github-token" /etc/datasets/github-token
+   ```
+   After confirming all three installations succeeded, remove the staging
+   copies and directory:
+   ```sh
+   rm -f -- "$HOME/.datasets-bootstrap/pgpass" "$HOME/.datasets-bootstrap/aws-creds" "$HOME/.datasets-bootstrap/github-token"
+   rmdir -- "$HOME/.datasets-bootstrap"
+   ```
+   Remove the bootstrap secrets from GitHub. Remove the SSH authorization only
+   if the key was dedicated to this transfer and is no longer needed. Keep
+   `AWS_CREDS_CONTENT`, `PGPASS_CONTENT`, and `EVIDENCE_REPO_TOKEN`: the
+   existing workflows still use them.
+   The workflow refuses to overwrite an existing staging directory; inspect
+   and remove partial staging files before retrying a failed transfer.
+2. From the repository root, build the image:
+   ```sh
+   docker build -f Dockerfile.datasets -t datasets-generator:latest .
+   ```
+3. Before cutover, test generation with a **separate test bucket** and test
+   credentials in a separate directory. This writes datasets to that bucket
+   but does not deploy Pages or trigger Evidence:
+   ```sh
+   docker run --rm --name datasets-generator-test \
+     --mount type=bind,src=/path/to/test-credentials,dst=/run/secrets,readonly \
+     --mount type=bind,src=/var/lib/datasets,dst=/state \
+     -e DATASETS_PUBLISH=0 -e DATASETS_HTML_LOC=your-test-dataset-url \
+     datasets-generator:latest
+   ```
+   The test directory needs `pgpass` and `aws-creds`; use an appropriate
+   read-only test database account. Verify the generated datasets in the test
+   bucket. The uploader changes bucket access settings, so do not use the
+   production bucket for this test.
+4. At cutover, disable `Generate and Upload Datasets` in GitHub Actions and
+   wait for any active run to finish. This prevents its schedule, push, and
+   manual triggers from racing the Droplet. Install and start the timer:
+   ```sh
+   sudo -A install -m 644 deploy/datasets/datasets.service deploy/datasets/datasets.timer /etc/systemd/system/
+   sudo -A systemctl daemon-reload
+   sudo -A systemctl enable --now datasets.timer
+   sudo -A systemctl start datasets.service
+   ```
+   The timer runs at 22 minutes past each hour UTC. The service and container
+   name prevent overlapping runs on the machine. Runs on pushes are no longer
+   enabled; code changes take effect after rebuilding the image. The manual
+   start waits for publication, including the 10-minute CDN delay.
+5. Check `sudo -A systemctl status datasets.service datasets.timer` and
+   `sudo -A journalctl -u datasets.service -n 100`. Confirm the Pages workflow,
+   Evidence dispatch, and public outputs after the first production run.
+   Configure external monitoring for service failures and missed runs.
+
+**Operations:** To run manually, use `sudo -A systemctl start datasets.service`.
+To update, pull the desired revision and repeat the Docker build; subsequent
+runs use the new image. Check logs and GitHub Actions if a run fails.
+
+If publication fails or its status is unknown, `/var/lib/datasets/pending.json`
+blocks further runs to avoid publishing out of order. Inspect the listed GitHub
+run (or find the dispatch in Actions if there is no run ID). Wait until it is
+finished. If it failed, resolve the issue or manually rerun `Publish datasets
+from Droplet` with the recorded `site_key`. Confirm Pages and Evidence
+succeeded, then remove the pending file and, if necessary, the recorded staging
+object in Spaces before starting the service again. Staging objects from failed
+runs are not deleted automatically. Do not clear the pending file while a
+publication is still active.
+
+To roll back, stop the timer, wait for the service and any publication to
+finish, then re-enable `Generate and Upload Datasets` in GitHub Actions.
 
 ## Running Locally:
 - Use Python 3.11

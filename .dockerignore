@@ -1,0 +1,14 @@
+**
+!Dockerfile.datasets
+!sql2datasets/
+!sql2datasets/pyproject.toml
+!sql2datasets/README.md
+!sql2datasets/src/
+!sql2datasets/src/**
+!queries/
+!queries/**
+!deploy/
+!deploy/datasets/
+!deploy/datasets/run.py
+**/__pycache__/
+**/*.pyc
