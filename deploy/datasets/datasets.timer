@@ -1,0 +1,10 @@
+[Unit]
+Description=Generate datasets hourly
+
+[Timer]
+OnCalendar=*-*-* *:22:00 UTC
+Persistent=true
+Unit=datasets.service
+
+[Install]
+WantedBy=timers.target

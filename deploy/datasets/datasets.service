@@ -1,0 +1,10 @@
+[Unit]
+Description=Generate datasets and publish the site
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/usr/bin/docker run --rm --name datasets-generator --mount type=bind,src=/etc/datasets,dst=/run/secrets,readonly --mount type=bind,src=/var/lib/datasets,dst=/state datasets-generator:latest
