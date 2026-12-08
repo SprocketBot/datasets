@@ -4,9 +4,10 @@
 
 The dataset workflow runs hourly, on pushes to `main`, and manually. It uploads
 the generated site to GitHub Pages and triggers the Evidence deployment after a
-10-minute CDN wait. If the Pages deployment fails, it retries once after 10
-seconds; a second failure stops the workflow before the Evidence trigger. When
-the repository Actions variable `DATASETS_DROPLET_ACTIVE` is `true`, scheduled
+10-minute CDN wait. If the Pages deployment fails, it retries after 10 seconds
+and then after another 30 seconds; a third failure stops the workflow before
+the Evidence trigger. When the repository Actions variable
+`DATASETS_DROPLET_ACTIVE` is `true`, scheduled
 and push-triggered runs are skipped but manual runs remain available as a backup.
 
 ### Droplet deployment

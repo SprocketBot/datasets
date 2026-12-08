@@ -86,7 +86,17 @@ jobs:
         run: sleep 10
 
       - name: Retry GitHub Pages deployment
+        id: deployment_retry
+        continue-on-error: true
         if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      - name: Wait before final deployment retry
+        if: steps.deployment_retry.outcome == 'failure'
+        run: sleep 30
+
+      - name: Final GitHub Pages deployment retry
+        if: steps.deployment_retry.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
       - name: Wait for CDN cache to refresh
