@@ -1,0 +1,55 @@
+name: Deploy dataset generator to Droplet
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: datasets-droplet-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and activate the pushed revision
+        env:
+          DATASETS_DEPLOY_HOST: ${{ secrets.DATASETS_DEPLOY_HOST }}
+          DATASETS_DEPLOY_USER: ${{ secrets.DATASETS_DEPLOY_USER }}
+          DATASETS_DEPLOY_KNOWN_HOSTS: ${{ secrets.DATASETS_DEPLOY_KNOWN_HOSTS }}
+          DATASETS_DEPLOY_SSH_KEY: ${{ secrets.DATASETS_DEPLOY_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$DATASETS_DEPLOY_HOST" || -z "$DATASETS_DEPLOY_USER" ||
+                -z "$DATASETS_DEPLOY_KNOWN_HOSTS" || -z "$DATASETS_DEPLOY_SSH_KEY" ]]; then
+            echo "::error::All DATASETS_DEPLOY_* secrets must be set"
+            exit 1
+          fi
+          if [[ ! "$DATASETS_DEPLOY_HOST" =~ ^[[:alnum:]:][[:alnum:].:-]*$ ||
+                ! "$DATASETS_DEPLOY_USER" =~ ^[[:alnum:]_.-]+$ ||
+                ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid SSH host, user, or commit"
+            exit 1
+          fi
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -f -- "$work/ssh_key" "$work/known_hosts"; rmdir -- "$work"' EXIT
+          printf '%s\n' "$DATASETS_DEPLOY_SSH_KEY" > "$work/ssh_key"
+          printf '%s\n' "$DATASETS_DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
+          git archive "$GITHUB_SHA" -- \
+            Dockerfile.datasets .dockerignore sql2datasets queries deploy/datasets/run.py |
+            ssh -i "$work/ssh_key" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+              -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+              -o "UserKnownHostsFile=$work/known_hosts" \
+              -l "$DATASETS_DEPLOY_USER" "$DATASETS_DEPLOY_HOST" "$GITHUB_SHA"

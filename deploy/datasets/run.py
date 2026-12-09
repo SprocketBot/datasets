@@ -7,7 +7,10 @@ import tarfile
 import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import boto3
@@ -19,6 +22,7 @@ SECRETS = Path("/run/secrets")
 STATE = Path("/state")
 REPO_API = "https://api.github.com/repos/SprocketBot/datasets"
 STAGING_PREFIX = "dataset-site-staging"
+PUBLICATION_TIMEOUT = 45 * 60
 
 
 def spaces(credentials_file):
@@ -38,7 +42,7 @@ def spaces(credentials_file):
     return client, values["S3_BUCKET_NAME"]
 
 
-def github_request(token, path, data=None):
+def github_request(token, path, data=None, timeout=30):
     request = Request(
         REPO_API + path,
         data=json.dumps(data).encode() if data is not None else None,
@@ -49,8 +53,57 @@ def github_request(token, path, data=None):
             "Content-Type": "application/json",
         },
     )
-    with urlopen(request, timeout=30) as response:
+    with urlopen(request, timeout=timeout) as response:
         return json.load(response)
+
+
+def publication_remaining(deadline, run_id):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(
+            f"Publication monitoring timed out after 45 minutes for run {run_id}; "
+            "the GitHub run was not cancelled; see the runbook"
+        )
+    return remaining
+
+
+def github_run_status(token, run_id, deadline):
+    for attempt in range(1, 6):
+        remaining = publication_remaining(deadline, run_id)
+        try:
+            return github_request(token, f"/actions/runs/{run_id}", timeout=min(30, remaining))
+        except (URLError, TimeoutError, ConnectionError) as error:
+            if isinstance(error, HTTPError) and error.code not in (
+                404, 429, 500, 502, 503, 504
+            ):
+                raise
+            if attempt == 5:
+                raise RuntimeError(
+                    f"GitHub status check for run {run_id} failed after 5 attempts; "
+                    "publication outcome is unknown; see the runbook"
+                ) from error
+            delay = 30
+            retry_after = (
+                error.headers.get("Retry-After")
+                if isinstance(error, HTTPError) and error.headers is not None else None
+            )
+            if retry_after is not None:
+                try:
+                    if retry_after.strip().isdigit():
+                        delay = int(retry_after)
+                    else:
+                        retry_at = parsedate_to_datetime(retry_after)
+                        delay = max(0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+                except (ValueError, TypeError, OverflowError):
+                    print(f"Invalid GitHub Retry-After header {retry_after!r}; using 30 seconds",
+                          flush=True)
+            delay = min(delay, publication_remaining(deadline, run_id))
+            print(
+                f"GitHub status check for run {run_id} failed "
+                f"(attempt {attempt}/5): {error}; waiting up to {delay} seconds before retry",
+                flush=True,
+            )
+            time.sleep(delay)
 
 
 def run():
@@ -103,13 +156,15 @@ def run():
         run_id = result["workflow_run_id"]
         pending.write_text(json.dumps({"bucket": bucket, "key": key, "run_id": run_id}) + "\n")
         print(f"Publication started: {result['html_url']}", flush=True)
+        deadline = time.monotonic() + PUBLICATION_TIMEOUT
         while True:
-            status = github_request(token, f"/actions/runs/{run_id}")
+            status = github_run_status(token, run_id, deadline)
+            remaining = publication_remaining(deadline, run_id)
             if status["status"] == "completed":
                 if status["conclusion"] != "success":
                     raise RuntimeError(f"Publication failed: {status['conclusion']}")
                 break
-            time.sleep(30)
+            time.sleep(min(30, remaining))
         client.delete_object(Bucket=bucket, Key=key)
         pending.unlink()
         print("Dataset publication completed", flush=True)

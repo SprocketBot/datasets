@@ -2,13 +2,12 @@
 
 ## Dataset deployment
 
-The dataset workflow runs hourly, on pushes to `main`, and manually. It uploads
+The GitHub dataset workflow runs manually only, as a backup. It uploads
 the generated site to GitHub Pages and triggers the Evidence deployment after a
 10-minute CDN wait. If the Pages deployment fails, it retries after 10 seconds
 and then after another 30 seconds; a third failure stops the workflow before
-the Evidence trigger. When the repository Actions variable
-`DATASETS_DROPLET_ACTIVE` is `true`, scheduled
-and push-triggered runs are skipped but manual runs remain available as a backup.
+the Evidence trigger. It has no scheduled or push trigger and does not require
+the `DATASETS_DROPLET_ACTIVE` repository variable.
 
 ### Droplet deployment
 
@@ -90,12 +89,11 @@ and to the credentials below should be limited to trusted administrators.
    read-only test database account. Verify the generated datasets in the test
    bucket. The uploader changes bucket access settings, so do not use the
    production bucket for this test.
-4. At cutover, set the repository Actions variable `DATASETS_DROPLET_ACTIVE`
-   to `true` in GitHub's **Settings → Secrets and variables → Actions →
-   Variables**. Wait for any active `Generate and Upload Datasets` run to
-   finish before starting the Droplet. Scheduled and push-triggered GitHub
-   runs will be skipped; the manual backup remains available. Install and
-   start the timer:
+4. At cutover, ensure the manual-only GitHub workflow has been merged and wait
+   for any active `Generate and Upload Datasets` run to finish before starting
+   the Droplet. The manual backup remains available. The
+   `DATASETS_DROPLET_ACTIVE` repository variable can be removed after merging.
+   Install and start the timer:
    ```sh
    sudo -A install -m 644 deploy/datasets/datasets.service deploy/datasets/datasets.timer /etc/systemd/system/
    sudo -A systemctl daemon-reload
@@ -103,17 +101,76 @@ and to the credentials below should be limited to trusted administrators.
    sudo -A systemctl start datasets.service
    ```
    The timer runs at 22 minutes past each hour UTC. The service and container
-   name prevent overlapping runs on the machine. Runs on pushes are no longer
-   enabled; code changes take effect after rebuilding the image. The manual
-   start waits for publication, including the 10-minute CDN delay.
+   name prevent overlapping runs on the machine. Pushes do not start dataset
+   generation; automatic image deployment is configured separately below.
+   The manual start waits for publication, including the 10-minute CDN delay.
 5. Check `sudo -A systemctl status datasets.service datasets.timer` and
    `sudo -A journalctl -u datasets.service -n 100`. Confirm the Pages workflow,
    Evidence dispatch, and public outputs after the first production run.
    Configure external monitoring for service failures and missed runs.
 
-**Operations:** To run manually, use `sudo -A systemctl start datasets.service`.
-To update, pull the desired revision and repeat the Docker build; subsequent
-runs use the new image. Check logs and GitHub Actions if a run fails.
+### Automatic image deployment
+
+`Deploy dataset generator to Droplet` builds and activates the pushed revision
+on every push to `main`, or when manually dispatched on `main`. It does not
+start dataset generation, restart the service, change the timer, or clear
+pending publication state. An active container keeps running its original
+image; the next service invocation uses the newly deployed image.
+
+One-time setup on the Droplet, from an updated checkout:
+
+```sh
+sudo -A install -o root -g root -m 755 deploy/datasets/deploy.sh /usr/local/sbin/deploy-datasets
+sudo -A docker tag datasets-generator:latest datasets-generator:pre-autodeploy
+```
+
+Create a dedicated, noninteractive deployment SSH key. Authorize its public
+key for `root` with this prefix on the same line in `/root/.ssh/authorized_keys`:
+
+```text
+restrict,command="flock -x /run/lock/datasets-deploy.lock /usr/local/sbin/deploy-datasets" ssh-ed25519 YOUR_DEPLOYMENT_PUBLIC_KEY
+```
+
+The forced command accepts only a full commit SHA and serializes deployments.
+The host needs Bash, Docker, and `flock` (usually provided by `util-linux`),
+and must accept SSH from GitHub-hosted runners on port 22. This key is
+privileged: deploying Docker build instructions is effectively root access.
+Limit repository write access and protect `main`; never reuse the key for
+interactive administration or the disabled credential bootstrap.
+
+Set these GitHub repository **secrets**:
+
+- `DATASETS_DEPLOY_HOST`: the Droplet's SSH hostname or address.
+- `DATASETS_DEPLOY_USER`: `root` for the setup above.
+- `DATASETS_DEPLOY_KNOWN_HOSTS`: the complete matching host-key entry, verified
+  independently through the DigitalOcean console.
+- `DATASETS_DEPLOY_SSH_KEY`: the dedicated deployment private key.
+
+The workflow streams committed build inputs over SSH; no GitHub checkout
+credential or dataset credentials are transferred to the Droplet. It builds
+`datasets-generator:<commit SHA>` and checks that the runner imports successfully
+without network access or production secrets. Only then does it retag the image
+as `datasets-generator:latest`. This is a startup check, not a production
+generation test. A failed build or startup check leaves `latest` unchanged and
+fails the workflow. The Droplet checkout is not updated.
+
+After setup, manually dispatch the deployment workflow on `main` and verify its
+success, then check the next scheduled cycle. Later pushes deploy automatically.
+Monitor this workflow separately from dataset publication. Updates to the host
+deployment script or systemd units still require manual installation.
+
+To roll back the image, pause automatic deployments (disable the deployment
+workflow) and retag a known-good commit image, or `datasets-generator:pre-autodeploy`,
+as `datasets-generator:latest`. Existing containers are unaffected. Commit-tagged
+images are retained for rollback; remove only identified obsolete dataset images
+when no longer needed, not unrelated images on a shared host.
+
+### Operations and recovery
+
+To run manually, use `sudo -A systemctl start datasets.service`.
+If automatic deployment is not configured, pull the desired revision and repeat
+the Docker build; subsequent runs use the new image. Check logs and GitHub Actions
+if a run fails.
 
 **GitHub backup:** Stop the Droplet timer with
 `sudo -A systemctl stop datasets.timer` and wait for any active
@@ -122,6 +179,14 @@ publication first. Then manually run `Generate and Upload Datasets` in GitHub
 Actions and wait for it to finish before restarting the timer with
 `sudo -A systemctl start datasets.timer`. This coordination is manual; never
 run the backup while the Droplet job or its publication is active.
+
+GitHub run-status checks retry transient failures (including HTTP 404, 429,
+500, 502, 503, 504 and connection failures) up to five attempts, waiting 30
+seconds between attempts unless GitHub supplies a valid `Retry-After` header
+(seconds or an HTTP date). Other HTTP errors fail immediately. Dispatch is not
+retried, to avoid starting duplicate publications. Monitoring stops after 45
+minutes from dispatch confirmation, including retry waits; it does not cancel
+the GitHub run. The pending marker and staging archive are preserved on timeout.
 
 If publication fails or its status is unknown, `/var/lib/datasets/pending.json`
 blocks further runs to avoid publishing out of order. Inspect the listed GitHub
@@ -134,8 +199,8 @@ runs are not deleted automatically. Do not clear the pending file while a
 publication is still active.
 
 To roll back fully, stop the timer, wait for the service and any publication to
-finish, then remove `DATASETS_DROPLET_ACTIVE` or set it to `false` to restore
-the GitHub workflow's scheduled and push-triggered runs.
+finish, then use the manual GitHub workflow. Automatic GitHub runs would require
+restoring its schedule or push trigger explicitly.
 
 ## Running Locally:
 - Use Python 3.11
