@@ -5,6 +5,8 @@ import os
 import tarfile
 import tempfile
 import unittest
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
@@ -86,8 +88,9 @@ class DatasetRunnerTests(unittest.TestCase):
                      ]) as github, patch.object(runner.time, "sleep") as sleep:
                     runner.run()
                 self.assertEqual(github.call_count, 3)
-                self.assertEqual(github.call_args_list[1].args, ("token", "/actions/runs/42"))
-                self.assertEqual(github.call_args_list[2].args, ("token", "/actions/runs/42"))
+                for call in github.call_args_list[1:]:
+                    self.assertEqual(call.args, ("token", "/actions/runs/42"))
+                    self.assertEqual(call.kwargs, {"timeout": 30})
                 sleep.assert_called_once_with(30)
                 self.assertFalse((self.state / "pending.json").exists())
 
@@ -112,9 +115,64 @@ class DatasetRunnerTests(unittest.TestCase):
                 with patch.object(runner, "github_request", side_effect=error) as github, \
                      patch.object(runner.time, "sleep") as sleep:
                     with self.assertRaises(HTTPError):
-                        runner.github_run_status("token", 42)
+                        runner.github_run_status("token", 42, runner.time.monotonic() + 2700)
                 github.assert_called_once()
                 sleep.assert_not_called()
+
+    def test_status_check_honors_retry_after(self):
+        now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        cases = [
+            ("90", 90),
+            ("0", 0),
+            (format_datetime(datetime(2026, 12, 9, 0, 2, tzinfo=timezone.utc)), 120),
+            (format_datetime(datetime(2026, 12, 8, tzinfo=timezone.utc)), 0),
+            ("invalid", 30),
+        ]
+        for header, expected_delay in cases:
+            with self.subTest(header=header):
+                error = HTTPError("https://example.test", 429, "Too Many Requests",
+                                  {"Retry-After": header}, None)
+                status = {"status": "completed", "conclusion": "success"}
+                with patch.object(runner, "github_request", side_effect=[error, status]), \
+                     patch.object(runner.time, "monotonic", return_value=0), \
+                     patch.object(runner.time, "sleep") as sleep, \
+                     patch.object(runner, "datetime") as clock:
+                    clock.now.return_value = now
+                    self.assertEqual(runner.github_run_status("token", 42, 2700), status)
+                sleep.assert_called_once_with(expected_delay)
+
+    def test_publication_timeout_preserves_recovery_state(self):
+        for response in (
+            {"status": "in_progress"},
+            HTTPError("https://example.test", 429, "Too Many Requests",
+                      {"Retry-After": "7200"}, None),
+        ):
+            with self.subTest(response=response):
+                with patch.object(runner.subprocess, "run", side_effect=self.generate), \
+                     patch.object(runner, "github_request") as github, \
+                     patch.object(runner.time, "monotonic", return_value=0) as clock, \
+                     patch.object(runner.time, "sleep") as sleep:
+                    def advance(seconds):
+                        clock.return_value += seconds
+
+                    sleep.side_effect = advance
+                    github.side_effect = [
+                        {"workflow_run_id": 42, "html_url": "https://example.test/run"},
+                        *([response] * 90),
+                    ]
+                    with self.assertRaisesRegex(TimeoutError, "timed out after 45 minutes"):
+                        runner.run()
+                    self.assertEqual(clock.return_value, 2700)
+                    self.assertEqual(sum(call.args[0] for call in sleep.call_args_list), 2700)
+                self.assertEqual(json.loads((self.state / "pending.json").read_text())["run_id"], 42)
+                self.client.delete_object.assert_not_called()
+                (self.state / "pending.json").unlink()
+
+    def test_status_request_timeout_is_limited_by_deadline(self):
+        with patch.object(runner.time, "monotonic", return_value=2695), \
+             patch.object(runner, "github_request", return_value={"status": "in_progress"}) as github:
+            runner.github_run_status("token", 42, 2700)
+        github.assert_called_once_with("token", "/actions/runs/42", timeout=5)
 
     def test_isolated_run_does_not_dispatch(self):
         with patch.dict(os.environ, {"DATASETS_PUBLISH": "0"}), \
