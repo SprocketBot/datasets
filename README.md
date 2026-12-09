@@ -111,18 +111,25 @@ and to the credentials below should be limited to trusted administrators.
 
 ### Automatic image deployment
 
-`Deploy dataset generator to Droplet` builds and activates the pushed revision
-on every push to `main`, or when manually dispatched on `main`. It does not
-start dataset generation, restart the service, change the timer, or clear
-pending publication state. An active container keeps running its original
-image; the next service invocation uses the newly deployed image. Deployment
-waits while `datasets.service` is active or within 10 minutes of the next timer
-run. A shared lock prevents builds and service runs from overlapping; if a
-build runs past the timer, the service waits for the build to finish.
+`Deploy dataset generator to Droplet` deploys each pushed `main` revision, or
+can be manually dispatched on `main`. It sends the complete tracked repository,
+builds the image, and installs the revision's systemd units and deployment
+bootstrap. The snapshot is available at `/var/lib/datasets-deployment/current`;
+an existing Git checkout is not modified. It does not start dataset generation,
+restart the service, or clear pending publication state. If the timer unit
+changes, it reloads and restarts the timer to apply the new schedule.
+
+Deployment waits while `datasets.service` is active or within 10 minutes of
+the next timer run. A shared lock prevents builds and service runs from
+overlapping; if a build runs past the timer, the service waits for the build
+to finish.
+
+When migrating from an older deployment setup, temporarily disable the GitHub
+deployment workflow and wait for any active deployment to finish.
 
 One-time setup on the Droplet, from an updated checkout. Stop the timer and
 wait for any active `datasets.service` to finish before installing the updated
-unit and deployment script. Do not start a manual run during setup:
+unit and deployment bootstrap. Do not start a manual run during setup:
 
 ```sh
 sudo -A systemctl stop datasets.timer
@@ -130,16 +137,20 @@ sudo -A systemctl status datasets.service --no-pager
 # Wait until the service is no longer active before continuing.
 sudo -A install -o root -g root -m 644 deploy/datasets/datasets.service /etc/systemd/system/datasets.service
 sudo -A systemctl daemon-reload
-sudo -A install -o root -g root -m 755 deploy/datasets/deploy.sh /usr/local/sbin/deploy-datasets
-sudo -A docker tag datasets-generator:latest datasets-generator:pre-autodeploy
+sudo -A install -o root -g root -m 755 deploy/datasets/deploy-bootstrap.sh /usr/local/sbin/deploy-datasets
 sudo -A systemctl start datasets.timer
 ```
+
+Optionally save the current image for rollback with
+`sudo -A docker tag datasets-generator:latest datasets-generator:pre-autodeploy`.
+Do not overwrite that tag if it already identifies a rollback image you need.
 
 Check `sudo -A systemctl status datasets.timer --no-pager`; the timer must be
 active to deploy. Deployment fails if the timer is inactive or its next run
 cannot be determined. The GitHub job allows up to three hours for waiting and
 building; if it times out, inspect the service and manually dispatch again.
 With `Persistent=true`, restarting the timer can start a missed run immediately.
+Re-enable the deployment workflow if it was disabled for migration.
 
 Create a dedicated, noninteractive deployment SSH key. Authorize its public
 key for `root` with this prefix on the same line in `/root/.ssh/authorized_keys`:
@@ -147,6 +158,9 @@ key for `root` with this prefix on the same line in `/root/.ssh/authorized_keys`
 ```text
 restrict,command="flock -x /run/lock/datasets-deploy.lock /usr/local/sbin/deploy-datasets" ssh-ed25519 YOUR_DEPLOYMENT_PUBLIC_KEY
 ```
+
+If this key and the four secrets below are already configured, keep them; the
+forced command path is unchanged.
 
 The forced command accepts only a full commit SHA and serializes deployments.
 The host needs Bash, Docker, and `flock` (usually provided by `util-linux`),
@@ -163,24 +177,26 @@ Set these GitHub repository **secrets**:
   independently through the DigitalOcean console.
 - `DATASETS_DEPLOY_SSH_KEY`: the dedicated deployment private key.
 
-The workflow streams committed build inputs over SSH; no GitHub checkout
-credential or dataset credentials are transferred to the Droplet. It builds
-`datasets-generator:<commit SHA>` and checks that the runner imports successfully
-without network access or production secrets. Only then does it retag the image
-as `datasets-generator:latest`. This is a startup check, not a production
-generation test. A failed build or startup check leaves `latest` unchanged and
-fails the workflow. The Droplet checkout is not updated.
+The workflow streams committed files over SSH; no GitHub checkout credential
+or dataset credentials are transferred to the Droplet. It validates the
+systemd units and shell scripts, builds `datasets-generator:<commit SHA>`, and
+checks that the runner imports successfully without network access or production
+secrets. This is a startup check, not a production generation test. Only after
+these checks does it install the units and bootstrap, activate the image, and
+switch the `current` snapshot. If activation fails, it attempts to restore the
+previous image, units, and bootstrap; check the workflow log for rollback errors.
 
 After setup, manually dispatch the deployment workflow on `main` and verify its
-success, then check the next scheduled cycle. Later pushes deploy automatically.
-Monitor this workflow separately from dataset publication. Updates to the host
-deployment script or systemd units still require manual installation.
+success, then check the next scheduled cycle. Later pushes deploy automatically,
+including changes to the deployment scripts and systemd units. Monitor the
+workflow separately from dataset publication.
 
 To roll back the image, pause automatic deployments (disable the deployment
 workflow) and retag a known-good commit image, or `datasets-generator:pre-autodeploy`,
-as `datasets-generator:latest`. Existing containers are unaffected. Commit-tagged
-images are retained for rollback; remove only identified obsolete dataset images
-when no longer needed, not unrelated images on a shared host.
+as `datasets-generator:latest`. Existing containers are unaffected. This image
+rollback does not restore units or the deployment bootstrap. Commit-tagged images
+and repository snapshots are retained; remove only identified obsolete dataset
+artifacts when no longer needed, not unrelated images on a shared host.
 
 ### Operations and recovery
 

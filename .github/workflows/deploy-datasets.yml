@@ -46,8 +46,7 @@ jobs:
           trap 'rm -f -- "$work/ssh_key" "$work/known_hosts"; rmdir -- "$work"' EXIT
           printf '%s\n' "$DATASETS_DEPLOY_SSH_KEY" > "$work/ssh_key"
           printf '%s\n' "$DATASETS_DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
-          git archive "$GITHUB_SHA" -- \
-            Dockerfile.datasets .dockerignore sql2datasets queries deploy/datasets/run.py |
+          git archive "$GITHUB_SHA" |
             ssh -i "$work/ssh_key" \
               -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
               -o ServerAliveInterval=30 -o ServerAliveCountMax=6 \
