@@ -1,12 +1,6 @@
 name: Generate and Upload Datasets
 
 on:
-  schedule:
-    # Run every hour at 22 minutes past the hour
-    - cron: '22 * * * *'
-  push:
-    branches:
-      - main
   workflow_dispatch: # Allow manual trigger
 
 # Allow GitHub Actions to deploy to Pages
@@ -22,7 +16,6 @@ concurrency:
 
 jobs:
   generate-datasets:
-    if: ${{ github.event_name == 'workflow_dispatch' || vars.DATASETS_DROPLET_ACTIVE != 'true' }}
     runs-on: ubuntu-latest
 
     steps:

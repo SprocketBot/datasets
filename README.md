@@ -2,13 +2,12 @@
 
 ## Dataset deployment
 
-The dataset workflow runs hourly, on pushes to `main`, and manually. It uploads
+The GitHub dataset workflow runs manually only, as a backup. It uploads
 the generated site to GitHub Pages and triggers the Evidence deployment after a
 10-minute CDN wait. If the Pages deployment fails, it retries after 10 seconds
 and then after another 30 seconds; a third failure stops the workflow before
-the Evidence trigger. When the repository Actions variable
-`DATASETS_DROPLET_ACTIVE` is `true`, scheduled
-and push-triggered runs are skipped but manual runs remain available as a backup.
+the Evidence trigger. It has no scheduled or push trigger and does not require
+the `DATASETS_DROPLET_ACTIVE` repository variable.
 
 ### Droplet deployment
 
@@ -90,12 +89,11 @@ and to the credentials below should be limited to trusted administrators.
    read-only test database account. Verify the generated datasets in the test
    bucket. The uploader changes bucket access settings, so do not use the
    production bucket for this test.
-4. At cutover, set the repository Actions variable `DATASETS_DROPLET_ACTIVE`
-   to `true` in GitHub's **Settings → Secrets and variables → Actions →
-   Variables**. Wait for any active `Generate and Upload Datasets` run to
-   finish before starting the Droplet. Scheduled and push-triggered GitHub
-   runs will be skipped; the manual backup remains available. Install and
-   start the timer:
+4. At cutover, ensure the manual-only GitHub workflow has been merged and wait
+   for any active `Generate and Upload Datasets` run to finish before starting
+   the Droplet. The manual backup remains available. The
+   `DATASETS_DROPLET_ACTIVE` repository variable can be removed after merging.
+   Install and start the timer:
    ```sh
    sudo -A install -m 644 deploy/datasets/datasets.service deploy/datasets/datasets.timer /etc/systemd/system/
    sudo -A systemctl daemon-reload
@@ -123,6 +121,11 @@ Actions and wait for it to finish before restarting the timer with
 `sudo -A systemctl start datasets.timer`. This coordination is manual; never
 run the backup while the Droplet job or its publication is active.
 
+GitHub run-status checks retry transient failures (including HTTP 404, 429,
+500, 502, 503, 504 and connection failures) up to five attempts, waiting 30
+seconds between attempts. Other HTTP errors fail immediately. Dispatch is not
+retried, to avoid starting duplicate publications.
+
 If publication fails or its status is unknown, `/var/lib/datasets/pending.json`
 blocks further runs to avoid publishing out of order. Inspect the listed GitHub
 run (or find the dispatch in Actions if there is no run ID). Wait until it is
@@ -134,8 +137,8 @@ runs are not deleted automatically. Do not clear the pending file while a
 publication is still active.
 
 To roll back fully, stop the timer, wait for the service and any publication to
-finish, then remove `DATASETS_DROPLET_ACTIVE` or set it to `false` to restore
-the GitHub workflow's scheduled and push-triggered runs.
+finish, then use the manual GitHub workflow. Automatic GitHub runs would require
+restoring its schedule or push trigger explicitly.
 
 ## Running Locally:
 - Use Python 3.11

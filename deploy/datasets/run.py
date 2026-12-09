@@ -8,6 +8,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import boto3
@@ -51,6 +52,28 @@ def github_request(token, path, data=None):
     )
     with urlopen(request, timeout=30) as response:
         return json.load(response)
+
+
+def github_run_status(token, run_id):
+    for attempt in range(1, 6):
+        try:
+            return github_request(token, f"/actions/runs/{run_id}")
+        except (URLError, TimeoutError, ConnectionError) as error:
+            if isinstance(error, HTTPError) and error.code not in (
+                404, 429, 500, 502, 503, 504
+            ):
+                raise
+            if attempt == 5:
+                raise RuntimeError(
+                    f"GitHub status check for run {run_id} failed after 5 attempts; "
+                    "publication outcome is unknown; see the runbook"
+                ) from error
+            print(
+                f"GitHub status check for run {run_id} failed "
+                f"(attempt {attempt}/5): {error}; retrying in 30 seconds",
+                flush=True,
+            )
+            time.sleep(30)
 
 
 def run():
@@ -104,7 +127,7 @@ def run():
         pending.write_text(json.dumps({"bucket": bucket, "key": key, "run_id": run_id}) + "\n")
         print(f"Publication started: {result['html_url']}", flush=True)
         while True:
-            status = github_request(token, f"/actions/runs/{run_id}")
+            status = github_run_status(token, run_id)
             if status["status"] == "completed":
                 if status["conclusion"] != "success":
                     raise RuntimeError(f"Publication failed: {status['conclusion']}")

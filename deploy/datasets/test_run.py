@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 
 spec = importlib.util.spec_from_file_location("dataset_runner", Path(__file__).with_name("run.py"))
@@ -68,6 +69,52 @@ class DatasetRunnerTests(unittest.TestCase):
         self.client.delete_object.assert_not_called()
         with self.assertRaisesRegex(RuntimeError, "Unresolved publication"):
             runner.run()
+
+    def test_status_check_recovers_from_transient_errors(self):
+        errors = [
+            HTTPError("https://example.test", code, "test error", {}, None)
+            for code in (404, 429, 500, 502, 503, 504)
+        ] + [URLError("connection failed"), TimeoutError("timed out"),
+             ConnectionResetError("connection reset")]
+        for error in errors:
+            with self.subTest(error=error):
+                with patch.object(runner.subprocess, "run", side_effect=self.generate), \
+                     patch.object(runner, "github_request", side_effect=[
+                         {"workflow_run_id": 42, "html_url": "https://example.test/run"},
+                         error,
+                         {"status": "completed", "conclusion": "success"},
+                     ]) as github, patch.object(runner.time, "sleep") as sleep:
+                    runner.run()
+                self.assertEqual(github.call_count, 3)
+                self.assertEqual(github.call_args_list[1].args, ("token", "/actions/runs/42"))
+                self.assertEqual(github.call_args_list[2].args, ("token", "/actions/runs/42"))
+                sleep.assert_called_once_with(30)
+                self.assertFalse((self.state / "pending.json").exists())
+
+    def test_status_check_exhaustion_preserves_pending_marker(self):
+        error = HTTPError("https://example.test", 404, "Not Found", {}, None)
+        with patch.object(runner.subprocess, "run", side_effect=self.generate), \
+             patch.object(runner, "github_request", side_effect=[
+                 {"workflow_run_id": 42, "html_url": "https://example.test/run"},
+                 *([error] * 5),
+             ]) as github, patch.object(runner.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "after 5 attempts"):
+                runner.run()
+        self.assertEqual(github.call_count, 6)
+        self.assertEqual(sleep.call_count, 4)
+        self.assertEqual(json.loads((self.state / "pending.json").read_text())["run_id"], 42)
+        self.client.delete_object.assert_not_called()
+
+    def test_status_check_does_not_retry_authentication_errors(self):
+        for code in (401, 403):
+            with self.subTest(code=code):
+                error = HTTPError("https://example.test", code, "Forbidden", {}, None)
+                with patch.object(runner, "github_request", side_effect=error) as github, \
+                     patch.object(runner.time, "sleep") as sleep:
+                    with self.assertRaises(HTTPError):
+                        runner.github_run_status("token", 42)
+                github.assert_called_once()
+                sleep.assert_not_called()
 
     def test_isolated_run_does_not_dispatch(self):
         with patch.dict(os.environ, {"DATASETS_PUBLISH": "0"}), \
