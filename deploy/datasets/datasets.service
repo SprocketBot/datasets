@@ -7,4 +7,4 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 TimeoutStartSec=infinity
-ExecStart=/usr/bin/docker run --rm --name datasets-generator --mount type=bind,src=/etc/datasets,dst=/run/secrets,readonly --mount type=bind,src=/var/lib/datasets,dst=/state datasets-generator:latest
+ExecStart=/usr/bin/flock -x /run/lock/datasets-execution.lock /usr/bin/docker run --rm --name datasets-generator --mount type=bind,src=/etc/datasets,dst=/run/secrets,readonly --mount type=bind,src=/var/lib/datasets,dst=/state datasets-generator:latest
