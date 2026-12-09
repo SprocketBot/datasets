@@ -115,14 +115,31 @@ and to the credentials below should be limited to trusted administrators.
 on every push to `main`, or when manually dispatched on `main`. It does not
 start dataset generation, restart the service, change the timer, or clear
 pending publication state. An active container keeps running its original
-image; the next service invocation uses the newly deployed image.
+image; the next service invocation uses the newly deployed image. Deployment
+waits while `datasets.service` is active or within 10 minutes of the next timer
+run. A shared lock prevents builds and service runs from overlapping; if a
+build runs past the timer, the service waits for the build to finish.
 
-One-time setup on the Droplet, from an updated checkout:
+One-time setup on the Droplet, from an updated checkout. Stop the timer and
+wait for any active `datasets.service` to finish before installing the updated
+unit and deployment script. Do not start a manual run during setup:
 
 ```sh
+sudo -A systemctl stop datasets.timer
+sudo -A systemctl status datasets.service --no-pager
+# Wait until the service is no longer active before continuing.
+sudo -A install -o root -g root -m 644 deploy/datasets/datasets.service /etc/systemd/system/datasets.service
+sudo -A systemctl daemon-reload
 sudo -A install -o root -g root -m 755 deploy/datasets/deploy.sh /usr/local/sbin/deploy-datasets
 sudo -A docker tag datasets-generator:latest datasets-generator:pre-autodeploy
+sudo -A systemctl start datasets.timer
 ```
+
+Check `sudo -A systemctl status datasets.timer --no-pager`; the timer must be
+active to deploy. Deployment fails if the timer is inactive or its next run
+cannot be determined. The GitHub job allows up to three hours for waiting and
+building; if it times out, inspect the service and manually dispatch again.
+With `Persistent=true`, restarting the timer can start a missed run immediately.
 
 Create a dedicated, noninteractive deployment SSH key. Authorize its public
 key for `root` with this prefix on the same line in `/root/.ssh/authorized_keys`:
