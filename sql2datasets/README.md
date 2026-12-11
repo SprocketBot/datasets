@@ -82,6 +82,11 @@ optional arguments:
 - `DO_ENDPOINT_URL` - DigitalOcean S3 endpoint URL
 - `S3_BUCKET_NAME` - S3 bucket name for uploads
 
+On the first upload of each run, the tool checks or creates the bucket and
+applies its public-access block, ownership, and bucket ACL settings. It reuses
+the same S3 client and bucket settings for subsequent uploads in that run;
+each uploaded object retains its `public-read` ACL.
+
 ### Credential Files
 
 #### PostgreSQL Credentials File

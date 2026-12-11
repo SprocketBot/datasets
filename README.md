@@ -18,6 +18,13 @@ generated site in the same bucket and dispatches `Publish datasets from Droplet`
 to deploy GitHub Pages and trigger Evidence. It waits for that workflow to
 finish before the next run. GitHub is still required for publishing.
 
+For staged Evidence freshness verification, the Droplet includes SHA-256 hashes
+of each generated Parquet file in the publication dispatch. The existing
+10-minute CDN wait remains in place. Evidence can opt in to verifying and
+reading the exact matching files; its verification failures are reported by
+the separate Evidence workflow, which this service does not wait for.
+Legacy staged sites without a manifest still dispatch without hashes.
+
 **Prerequisites:** a Linux machine with Docker and systemd, access to the
 PostgreSQL database and Spaces, and a checkout of this repository. Merge the
 new publishing workflow into `main` before testing publication. The machine
