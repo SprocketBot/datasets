@@ -251,6 +251,7 @@ restoring its schedule or push trigger explicitly.
 - Enter your virtual environment: `source ./env/bin/activate`
 
 - (Only for first time setup) Install dependencies `pip install -r requirements.txt`
+  - Existing environments should rerun this command to receive the PyArrow security update.
 
 - Ensure you have RolyPoly credentials
   - Use the `/set-password` command in the #commands channel of the Sprocket Discord server if you need to set a password
