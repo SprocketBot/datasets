@@ -11,6 +11,11 @@ the `DATASETS_DROPLET_ACTIVE` repository variable.
 
 ### Droplet deployment
 
+For a security-focused new Droplet using a dedicated account and rootless
+Docker, see the [step-by-step setup guide](DROPLET-SETUP.md). The instructions
+below describe the existing **rootful** deployment and remain an alternative;
+do not install both generators on the same schedule.
+
 The container and systemd timer below are an alternative to the existing
 `Generate and Upload Datasets` workflow. They do not activate themselves.
 The container runs the queries and uploads datasets to Spaces; it stages the
