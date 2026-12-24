@@ -115,103 +115,64 @@ def run_sql_script(
         raise
 
 
-def upload_to_s3(file_name: str, file_path: str) -> None:
-    """
-    Uploads a file to an S3 bucket using AWS credentials from environment variables.
+class SpacesUploader:
+    def __init__(self):
+        self.client = None
+        self.bucket = None
 
-    This function creates an S3 client using the AWS access key and secret key
-    retrieved from environment variables. It then uploads the specified file to
-    the S3 bucket identified by the S3_BUCKET_NAME environment variable.
-
-    Args:
-        file_name (str): Name of the file to upload.
-        output_dir (str): Directory containing the file to upload.
-
-    Raises:
-        Exception: If the upload to S3 fails.
-    """
-    logger.info(f"  Uploading file to S3: {file_name}")
-    try:
-        # Retrieve AWS credentials from environment variables
-        # These credentials are typically set using a .env file or exported environment variables
-        # On very new attempt, the bucket does not exist
-        bucket_exists: bool = False
-        do_s3_bucket = os.getenv("S3_BUCKET_NAME")
-        region = os.getenv("DO_REGION_NAME")
-
-        s3 = boto3.client(
+    def _initialize(self):
+        bucket = os.getenv("S3_BUCKET_NAME")
+        client = boto3.client(
             "s3",
-            region_name=region,
+            region_name=os.getenv("DO_REGION_NAME"),
             aws_access_key_id=os.getenv("DO_ACCESS_KEY_ID"),
             aws_secret_access_key=os.getenv("DO_SECRET_ACCESS_KEY"),
             endpoint_url=os.getenv("DO_ENDPOINT_URL"),
         )
-        # Construct the full path to the file to be uploaded
-        # file_path = os.path.join(output_dir, file_name)
-        # Upload the file to the specified S3 bucket with public-read ACL
-        logger.info(
-            f"    Uploading {file_path} to S3 bucket {os.getenv('S3_BUCKET_NAME')}"
-        )
-
-        # See if bucket exists
         try:
-            logger.info(f"    Checking to see if {do_s3_bucket} S3 bucket exists")
-            s3.head_bucket(Bucket=do_s3_bucket)
-            bucket_exists = True
-            logger.info(f"Bucket {do_s3_bucket} exists.")
+            logger.info(f"Checking to see if {bucket} S3 bucket exists")
+            client.head_bucket(Bucket=bucket)
+            logger.info(f"Bucket {bucket} exists.")
         except ClientError as e:
             if e.response["Error"]["Code"] == "404":
-                logger.info(f"Bucket {do_s3_bucket} does not exist. Creating it")
-                s3.create_bucket(Bucket=do_s3_bucket)
-                bucket_exists = True
+                logger.info(f"Bucket {bucket} does not exist. Creating it")
+                client.create_bucket(Bucket=bucket)
             else:
                 logger.error(f"Error checking bucket: {e}")
                 raise
 
-        # If bucket exists
-        # Disable Current ACL Perms
-        if bucket_exists:
-            # Disable public access blocks (allows public ACLs)
-            s3.put_public_access_block(
-                Bucket=do_s3_bucket,
-                PublicAccessBlockConfiguration={
-                    "BlockPublicAcls": False,
-                    "IgnorePublicAcls": False,
-                    "BlockPublicPolicy": False,
-                    "RestrictPublicBuckets": False,
-                },
-            )
-            logger.info(
-                f"Public access block settings disabled for bucket {do_s3_bucket}"
-            )
+        client.put_public_access_block(
+            Bucket=bucket,
+            PublicAccessBlockConfiguration={
+                "BlockPublicAcls": False,
+                "IgnorePublicAcls": False,
+                "BlockPublicPolicy": False,
+                "RestrictPublicBuckets": False,
+            },
+        )
+        logger.info(f"Public access block settings disabled for bucket {bucket}")
+        client.put_bucket_ownership_controls(
+            Bucket=bucket,
+            OwnershipControls={"Rules": [{"ObjectOwnership": "ObjectWriter"}]},
+        )
+        logger.info(f"Ownership controls set for bucket {bucket}")
+        client.put_bucket_acl(Bucket=bucket, ACL="public-read")
+        logger.info(f"Bucket ACL set to 'public-read' for {bucket}")
+        return client, bucket
 
-            # Set ownership to ObjectWriter (uploader sets ACLs)
-            s3.put_bucket_ownership_controls(
-                Bucket=do_s3_bucket,
-                OwnershipControls={
-                    "Rules": [{"ObjectOwnership": "ObjectWriter"}],
-                },
+    def upload(self, file_name: str, file_path: str) -> None:
+        logger.info(f"  Uploading file to S3: {file_name}")
+        try:
+            if self.client is None:
+                self.client, self.bucket = self._initialize()
+            logger.info(f"    Uploading {file_path} to S3 bucket {self.bucket}")
+            self.client.upload_file(
+                file_path, self.bucket, file_name, ExtraArgs={"ACL": "public-read"}
             )
-            logger.info(f"Ownership controls set for bucket {do_s3_bucket}")
-
-            # Set bucket ACL to public-read
-            s3.put_bucket_acl(Bucket=do_s3_bucket, ACL="public-read")
-            logger.info(f"Bucket ACL set to 'public-read' for {do_s3_bucket}")
-
-            # Set to only public-read
-            s3.upload_file(
-                file_path,
-                os.getenv("S3_BUCKET_NAME"),
-                file_name,
-                ExtraArgs={"ACL": "public-read"},
-            )
-
-            # Log successful upload
             log_s3_upload_success(file_name)
-    except Exception as e:
-        # Print an error message if the upload fails
-        logger.error(f"Error uploading {file_name} to S3: {e}")
-        raise
+        except Exception as e:
+            logger.error(f"Error uploading {file_name} to S3: {e}")
+            raise
 
 
 def parse_pgpass_file(pgpass_file_path: Optional[str]) -> Dict[str, str]:
@@ -803,7 +764,9 @@ def generate_site_index(datasets: List[Dict]) -> str:
     return html
 
 
-def process_sql_file(file_path: str, args, output_dir: str, input_sql_dir: str) -> Dict[str, str]:
+def process_sql_file(
+    file_path: str, args, output_dir: str, input_sql_dir: str, uploader: SpacesUploader
+) -> Dict[str, str]:
     """
     Process a single SQL file and export to CSV, JSON, and Parquet formats.
 
@@ -812,6 +775,7 @@ def process_sql_file(file_path: str, args, output_dir: str, input_sql_dir: str) 
         args: Command line arguments
         output_dir (str): Output directory for output files
         input_sql_dir (str): Input directory containing SQL files
+        uploader (SpacesUploader): Shared uploader for this generation run
 
     Returns:
         Dict[str, str]: Dictionary mapping format to file name (e.g., {'csv': 'file.csv', 'json': 'file.json'})
@@ -860,7 +824,7 @@ def process_sql_file(file_path: str, args, output_dir: str, input_sql_dir: str) 
         csv_file_path = os.path.join(output_subdir, csv_file_name)
         logger.debug(f"  Writing CSV output to: {csv_file_path}")
         df.to_csv(csv_file_path, index=False)
-        upload_to_s3(csv_file_name, csv_file_path)
+        uploader.upload(csv_file_name, csv_file_path)
         exported_files['csv'] = csv_file_name
 
         # Export to JSON
@@ -868,7 +832,7 @@ def process_sql_file(file_path: str, args, output_dir: str, input_sql_dir: str) 
         json_file_path = os.path.join(output_subdir, json_file_name)
         logger.debug(f"  Writing JSON output to: {json_file_path}")
         df.to_json(json_file_path, orient='records', indent=2)
-        upload_to_s3(json_file_name, json_file_path)
+        uploader.upload(json_file_name, json_file_path)
         exported_files['json'] = json_file_name
 
         # Export to Parquet
@@ -876,7 +840,7 @@ def process_sql_file(file_path: str, args, output_dir: str, input_sql_dir: str) 
         parquet_file_path = os.path.join(output_subdir, parquet_file_name)
         logger.debug(f"  Writing Parquet output to: {parquet_file_path}")
         df.to_parquet(parquet_file_path, index=False)
-        upload_to_s3(parquet_file_name, parquet_file_path)
+        uploader.upload(parquet_file_name, parquet_file_path)
         exported_files['parquet'] = parquet_file_name
 
         logger.info(f"  File {file_name} processed successfully (CSV, JSON, Parquet)")
@@ -974,6 +938,7 @@ def main() -> None:
 
     # Keep track of processed files for index generation
     dataset_files = []
+    uploader = SpacesUploader()
 
     def process_sql_files(args):
         """Helper function to process SQL files with recursive or non-recursive behavior."""
@@ -985,7 +950,7 @@ def main() -> None:
                         file_path = os.path.join(root, file)
                         # Process the file and collect exported file names
                         exported = process_sql_file(
-                            file_path, args, args.output_dir, args.input_sql_dir
+                            file_path, args, args.output_dir, args.input_sql_dir, uploader
                         )
                         if exported:
                             dataset_files.append(exported)
@@ -996,7 +961,7 @@ def main() -> None:
                     file_path = os.path.join(args.input_sql_dir, file)
                     # Process the file and collect exported file names
                     exported = process_sql_file(
-                        file_path, args, args.output_dir, args.input_sql_dir
+                        file_path, args, args.output_dir, args.input_sql_dir, uploader
                     )
                     if exported:
                         dataset_files.append(exported)
@@ -1014,7 +979,7 @@ def main() -> None:
             f.write(html_content)
 
         # Upload the HTML index file to S3
-        upload_to_s3("index.html", html_file_path)
+        uploader.upload("index.html", html_file_path)
 
         # Generate static site
         generate_static_site(dataset_files, args.output_dir, args.input_sql_dir, args.html_loc)

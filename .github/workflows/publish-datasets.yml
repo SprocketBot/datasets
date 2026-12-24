@@ -44,6 +44,9 @@ jobs:
           python deploy/datasets/run.py download \
             --key "$SITE_KEY" --credentials-file "$creds" --destination /tmp/site
           test -f /tmp/site/index.html
+          if [[ -f /tmp/site/.dataset-freshness.json ]]; then
+            mv /tmp/site/.dataset-freshness.json /tmp/dataset-freshness.json
+          fi
       - uses: actions/configure-pages@v4
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -72,8 +75,15 @@ jobs:
         env:
           EVIDENCE_REPO_TOKEN: ${{ secrets.EVIDENCE_REPO_TOKEN }}
         run: |
+          if [[ -f /tmp/dataset-freshness.json ]]; then
+            payload="$(jq -cn --slurpfile manifest /tmp/dataset-freshness.json \
+              '{event_type:"dataset-build", client_payload:{dataset_freshness:$manifest[0]}}')"
+          else
+            echo "Legacy staged site has no freshness manifest"
+            payload='{"event_type":"dataset-build"}'
+          fi
           curl --fail-with-body --show-error --silent -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer $EVIDENCE_REPO_TOKEN" \
             https://api.github.com/repos/Minor-League-Esports/evidence/dispatches \
-            -d '{"event_type": "dataset-build"}'
+            -d "$payload"

@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ STATE = Path("/state")
 REPO_API = "https://api.github.com/repos/SprocketBot/datasets"
 STAGING_PREFIX = "dataset-site-staging"
 PUBLICATION_TIMEOUT = 45 * 60
+FRESHNESS_MANIFEST = ".dataset-freshness.json"
 
 
 def spaces(credentials_file):
@@ -106,6 +108,21 @@ def github_run_status(token, run_id, deadline):
             time.sleep(delay)
 
 
+def write_freshness_manifest(output, site):
+    files = {}
+    for path in Path(output).rglob("*.parquet"):
+        if path.name in files:
+            raise ValueError(f"Duplicate dataset output name: {path.name}")
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        files[path.name] = digest.hexdigest()
+    if not files:
+        raise ValueError("No Parquet datasets were generated")
+    (site / FRESHNESS_MANIFEST).write_text(json.dumps({"version": 1, "files": files}) + "\n")
+
+
 def run():
     pending = STATE / "pending.json"
     if pending.exists():
@@ -143,6 +160,7 @@ def run():
             print("Generation completed; Pages publication was skipped", flush=True)
             return
 
+        write_freshness_manifest(output, site)
         key = f"{STAGING_PREFIX}/{uuid.uuid4().hex}.tar.gz"
         archive = Path(output) / "site.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:

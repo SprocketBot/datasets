@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -44,8 +45,30 @@ class DatasetRunnerTests(unittest.TestCase):
         output = Path(command[command.index("--output-dir") + 1])
         (output / "site").mkdir()
         (output / "site" / "index.html").write_text("site")
+        (output / "players.parquet").write_bytes(b"parquet")
+
+    def test_manifest_contains_generated_parquet_hashes(self):
+        output = Path(self.temp.name) / "output"
+        site = output / "site"
+        site.mkdir(parents=True)
+        (output / "subdir").mkdir()
+        (output / "subdir" / "players.parquet").write_bytes(b"data")
+        runner.write_freshness_manifest(output, site)
+        self.assertEqual(json.loads((site / runner.FRESHNESS_MANIFEST).read_text()), {
+            "version": 1, "files": {"players.parquet": hashlib.sha256(b"data").hexdigest()}
+        })
+        (output / "players.parquet").write_bytes(b"duplicate")
+        with self.assertRaisesRegex(ValueError, "Duplicate dataset output"):
+            runner.write_freshness_manifest(output, site)
 
     def test_success_waits_for_publication_and_cleans_up(self):
+        manifest = {}
+
+        def capture_archive(path, bucket, key):
+            with tarfile.open(path, "r:gz") as archive:
+                manifest.update(json.load(archive.extractfile("site/.dataset-freshness.json")))
+
+        self.client.upload_file.side_effect = capture_archive
         with patch.object(runner.subprocess, "run", side_effect=self.generate), \
              patch.object(runner, "github_request", side_effect=[
                  {"workflow_run_id": 42, "html_url": "https://example.test/run"},
@@ -57,6 +80,9 @@ class DatasetRunnerTests(unittest.TestCase):
         self.client.upload_file.assert_called_once()
         self.client.delete_object.assert_called_once()
         self.assertFalse((self.state / "pending.json").exists())
+        self.assertEqual(manifest, {
+            "version": 1, "files": {"players.parquet": hashlib.sha256(b"parquet").hexdigest()}
+        })
 
     def test_failed_publication_blocks_next_run(self):
         with patch.object(runner.subprocess, "run", side_effect=self.generate), \

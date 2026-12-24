@@ -1,0 +1,11 @@
+[Unit]
+Description=Generate datasets and publish the site (rootless)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+Environment=DOCKER_HOST=unix://%t/docker.sock
+Environment=DOCKER_CONTEXT=
+ExecStart=/usr/bin/flock -x %h/.local/state/datasets/execution.lock /usr/bin/docker run --rm --name datasets-generator --mount type=bind,src=%h/.config/datasets,dst=/run/secrets,readonly --mount type=bind,src=%h/.local/state/datasets,dst=/state datasets-generator:latest

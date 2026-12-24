@@ -11,12 +11,24 @@ the `DATASETS_DROPLET_ACTIVE` repository variable.
 
 ### Droplet deployment
 
+For a security-focused new Droplet using a dedicated account and rootless
+Docker, see the [step-by-step setup guide](DROPLET-SETUP.md). The instructions
+below describe the existing **rootful** deployment and remain an alternative;
+do not install both generators on the same schedule.
+
 The container and systemd timer below are an alternative to the existing
 `Generate and Upload Datasets` workflow. They do not activate themselves.
 The container runs the queries and uploads datasets to Spaces; it stages the
 generated site in the same bucket and dispatches `Publish datasets from Droplet`
 to deploy GitHub Pages and trigger Evidence. It waits for that workflow to
 finish before the next run. GitHub is still required for publishing.
+
+For staged Evidence freshness verification, the Droplet includes SHA-256 hashes
+of each generated Parquet file in the publication dispatch. The existing
+10-minute CDN wait remains in place. Evidence can opt in to verifying and
+reading the exact matching files; its verification failures are reported by
+the separate Evidence workflow, which this service does not wait for.
+Legacy staged sites without a manifest still dispatch without hashes.
 
 **Prerequisites:** a Linux machine with Docker and systemd, access to the
 PostgreSQL database and Spaces, and a checkout of this repository. Merge the
@@ -244,6 +256,7 @@ restoring its schedule or push trigger explicitly.
 - Enter your virtual environment: `source ./env/bin/activate`
 
 - (Only for first time setup) Install dependencies `pip install -r requirements.txt`
+  - Existing environments should rerun this command to receive dependency security updates.
 
 - Ensure you have RolyPoly credentials
   - Use the `/set-password` command in the #commands channel of the Sprocket Discord server if you need to set a password
